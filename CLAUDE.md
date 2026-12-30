@@ -3,8 +3,8 @@
 Diploma project: sends the travel planner's emails. Consumes events from Kafka and sends plain-text emails through
 Resend's SMTP. No HTTP API, no gateway route, no security: it only listens to Kafka.
 
-Sibling repos in `../`: `diploma-auth-service` (publishes `user-events`), `diploma-plan-service` (will publish plan
-events, roadmap item 10a), `diploma-gateway` (docker compose for Kafka and the databases), `diploma-trip-service`,
+Sibling repos in `../`: `diploma-auth-service` (publishes `user-events`), `diploma-plan-service` (publishes
+`plan-events`), `diploma-gateway` (docker compose for Kafka and the databases), `diploma-trip-service`,
 `diploma-client`.
 
 ## Commands
@@ -27,7 +27,8 @@ events, roadmap item 10a), `diploma-gateway` (docker compose for Kafka and the d
   does not need preserving (`TRUNCATE` is fine).
 - Every table has `created_at` and `updated_at`. No `CHECK` constraints; validation lives in the app.
 - Event records in `dto/event` are copies of the producers' records (no shared library); keep them in sync with
-  `diploma-auth-service` (`dto/event`).
+  `diploma-auth-service` and `diploma-plan-service` (`dto/event`), including `GenerationStatus` (a copy of the plan
+  service's enum).
 
 ## Code conventions
 
@@ -37,7 +38,8 @@ events, roadmap item 10a), `diploma-gateway` (docker compose for Kafka and the d
   repository and one service per entity; a service only uses its own repository and calls other domains through
   their services. Services know nothing about events or email.
 - Service impls: class-level `@Transactional(readOnly = true)`, `@Transactional` on writing methods.
-- Constants in `constant/*Constants`: `KafkaConstants` (topics), `EmailConstants` (subjects and texts).
+- Constants in `constant/*Constants`: `KafkaConstants` (topics), `EmailConstants` (subjects and texts only),
+  `NotificationConstants` (date format and trip link template used to fill the texts).
 - Logs: `"Did something. key={}, key={}"`. Never log email addresses or links with tokens.
 
 ## How it works
@@ -61,13 +63,19 @@ events, roadmap item 10a), `diploma-gateway` (docker compose for Kafka and the d
   (`MailClient.send`), then records it (`NotificationService.create`). No transaction spans the steps; the order
   is what matters: send first, record after, so a failed send leaves no record and the retry sends again (recording
   first would make the retry skip a never-sent email).
+- `plan-events` (`PlanStatusEvent`, type name `planStatusEvent`) → `PlanEventListener.onPlanStatus` (own topic, so a
+  method-level listener is enough): skips duplicates like above, skips (logs) users without a recipient row, emails the
+  status (one email per event: `GENERATING`, `DONE`, `FAILED`; shown as `GenerationStatus.label`, e.g. "has a new status: Ready") with the
+  city, country, dates (`NotificationConstants.DATE_FORMAT`) and a link to the trip page (`notification.client-url` =
+  `CLIENT_URL` + `/trips/{tripId}`), then records it as `PLAN_UPDATED`.
 - Tables:
   - `recipients(user_id unique, email)`: the user's email, copied from `UserRegisteredEvent` (the auth service owns
-    users; plan events will carry only the `userId`).
+    users; plan events carry only the `userId`).
   - `notifications(event_id unique, recipient_id, type)`: one row per sent email. Kafka delivers at least once, so a
     redelivered event (same `eventId`) is skipped. A crash between sending and committing can still send twice.
 - Limitations: users registered before this service existed have no recipient row; an email lost on the producer
-  side (Kafka down at publish time) is not resent (no outbox, no resend link yet).
+  side (Kafka down at publish time) is not resent automatically (no outbox; the user can request a new link on the
+  auth service's login page, which arrives as another `UserRegisteredEvent`).
 
 ## Plans
 

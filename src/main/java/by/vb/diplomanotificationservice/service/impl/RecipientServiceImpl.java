@@ -38,4 +38,9 @@ public class RecipientServiceImpl implements RecipientService {
 			return savedRecipient;
 		}
 	}
+
+	@Override
+	public Optional<Recipient> find(final Long userId) {
+		return recipientRepository.findByUserId(userId);
+	}
 }
